@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Fake timewarrior for the test suite, driven by $TW_FAKE_SCENARIO.
+# Exists so the awkward states can be tested without polluting the real
+# timewarrior database with junk intervals.
+
+case "${TW_FAKE_SCENARIO:-data}" in
+  empty)
+    # timewarrior prints this to stdout and exits 0 -- the exit status is no
+    # help in detecting "nothing tracked today".
+    echo "No filtered data found in the range 2026-07-31T00:00:00 - 2026-08-01T00:00:00."
+    ;;
+  silent)
+    : # no output at all
+    ;;
+  fail)
+    exit 1
+    ;;
+  *)
+    # Real `timew summary :day` layout. Note the per-interval rows also end in
+    # H:MM:SS -- the grand total is simply the last one, which is exactly what
+    # tw_parse_timew_total relies on.
+    cat <<'EOF'
+
+Wk Date       Day ID Tags                Start      End    Time   Total
+--- ---------- --- -- ------------------ -------- -------- ------- -------
+W31 2026-07-31 Fri @2 Revisar PR do        09:00:00 11:00:00 2:00:00
+                      modulo de auth
+                   @1 Exibir usuários      14:55:12        - 4:12:44 6:12:44
+                      inativos nos
+                      relatórios de
+                      usuários, dpsp
+
+                                                                         6:12:44
+
+EOF
+    ;;
+esac

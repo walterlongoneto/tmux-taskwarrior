@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Rename the tmux window to the Taskwarrior task started in it.
+
+Taskwarrior on-modify contract: two JSON lines arrive on stdin (the task before
+and after the modification), and the modified line must be echoed on stdout for
+the next hook in the chain. Hooks run in alphabetical order, so this one runs
+after on-modify.timewarrior ("ti" < "tm") -- which is the order we want: if the
+timewarrior hook aborts the modification, we never rename a window for a task
+that did not actually start.
+
+Python rather than shell because detecting "the start field is present" by
+substring is wrong: a description containing the text "start": survives JSON
+encoding as \\"start\\":, whose substring "start": would match. Python parses the
+JSON properly, and costs nothing extra here -- on-modify.timewarrior is already
+a Python 3 script.
+
+This runs once per task modification, never on the status-bar refresh path.
+"""
+
+import json
+import os
+import subprocess
+import sys
+
+TMUX_TIMEOUT = 5
+
+
+def tmux(*args):
+    """Run a tmux command. Returns stdout on success, None on any failure.
+
+    Note that an unset option yields "" (empty, exit 0), which is meaningfully
+    different from None (the command failed, e.g. the pane no longer exists).
+    """
+    try:
+        proc = subprocess.run(
+            ("tmux",) + args,
+            capture_output=True,
+            text=True,
+            timeout=TMUX_TIMEOUT,
+        )
+    except Exception:
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.rstrip("\n")
+
+
+def global_option(name, default):
+    value = tmux("show-option", "-gqv", name)
+    return value if value else default
+
+
+def window_option(pane, name):
+    value = tmux("show-option", "-w", "-t", pane, "-qv", name)
+    return value if value is not None else ""
+
+
+def window_name_for(description):
+    """Build the window name. Truncation applies to the description only, so the
+    prefix stays visible no matter how tight the budget is."""
+    prefix = global_option("@taskwarrior_window_prefix", "▸ ")
+    ellipsis = global_option("@taskwarrior_window_ellipsis", "…")
+    try:
+        max_length = int(global_option("@taskwarrior_window_max_length", "25"))
+    except ValueError:
+        max_length = 25
+
+    # Collapse whitespace so a multi-line description cannot break the window list.
+    text = " ".join(description.split())
+
+    if 0 < max_length < len(text):
+        keep = max(max_length - len(ellipsis), 0)
+        text = text[:keep] + ellipsis
+
+    # No '#' escaping here, deliberately. tmux substitutes #{window_name} in a
+    # single pass and does not re-expand the result, so a literal '#' displays
+    # fine -- doubling it would show '##'. The status-bar worker, whose stdout
+    # *is* re-expanded, does the opposite.
+    return prefix + text
+
+
+def rename(pane, description):
+    tmux("set-option", "-w", "-t", pane, "automatic-rename", "off")
+    tmux("rename-window", "-t", pane, window_name_for(description))
+
+
+def on_start(pane, uuid, task):
+    description = (task.get("description") or "").strip()
+    if not description:
+        return
+
+    # Capture the pre-task state only if no task already owns this window.
+    # Without this guard, starting a second task here would record the first
+    # task's title as the "original" name and it could never be restored.
+    if not window_option(pane, "@taskwarrior_uuid"):
+        current = tmux("display-message", "-p", "-t", pane, "#{window_name}")
+        if current is None:
+            return  # pane is gone
+        # Read automatic-rename BEFORE renaming: rename-window turns it off as
+        # a side effect, which would destroy the value we are trying to save.
+        # Empty means "not set at window level, inheriting the global" -- that
+        # distinction has to survive the round trip.
+        saved_auto = tmux("show-option", "-w", "-t", pane, "-qv", "automatic-rename") or ""
+        tmux("set-option", "-w", "-t", pane, "@taskwarrior_saved_name", current)
+        tmux("set-option", "-w", "-t", pane, "@taskwarrior_saved_auto", saved_auto)
+
+    tmux("set-option", "-w", "-t", pane, "@taskwarrior_uuid", uuid)
+    rename(pane, description)
+
+
+def on_stop(pane, uuid):
+    # Only the task that renamed this window may restore it. Otherwise stopping
+    # task A would steal back a window that task B has since taken over.
+    if window_option(pane, "@taskwarrior_uuid") != uuid:
+        return
+
+    saved_name = window_option(pane, "@taskwarrior_saved_name")
+    saved_auto = window_option(pane, "@taskwarrior_saved_auto")
+
+    if saved_name:
+        tmux("rename-window", "-t", pane, saved_name)
+
+    if saved_auto:
+        tmux("set-option", "-w", "-t", pane, "automatic-rename", saved_auto)
+    else:
+        # Restore "unset" rather than writing a literal "on": otherwise every
+        # start/stop cycle would quietly convert an inherited setting into an
+        # explicit window-level one.
+        tmux("set-option", "-w", "-t", pane, "-u", "automatic-rename")
+
+    for option in (
+        "@taskwarrior_saved_name",
+        "@taskwarrior_saved_auto",
+        "@taskwarrior_uuid",
+    ):
+        tmux("set-option", "-w", "-t", pane, "-u", option)
+
+
+def on_retitle(pane, uuid, task):
+    """Description edited while the task is running: update the name in place,
+    without touching the saved original."""
+    if window_option(pane, "@taskwarrior_uuid") != uuid:
+        return
+    description = (task.get("description") or "").strip()
+    if description:
+        rename(pane, description)
+
+
+def handle(old, new):
+    # $TMUX_PANE is inherited from the shell where `task start` was typed, which
+    # is the whole point: it identifies the exact window to rename. Unset means
+    # the task was started outside tmux -- a silent no-op.
+    pane = os.environ.get("TMUX_PANE")
+    if not pane or not os.environ.get("TMUX"):
+        return
+
+    if global_option("@taskwarrior_window_rename", "on") != "on":
+        return
+
+    uuid = new.get("uuid") or old.get("uuid") or ""
+    if not uuid:
+        return
+
+    old_started = "start" in old
+    new_started = "start" in new
+
+    if new_started and not old_started:
+        on_start(pane, uuid, new)
+    elif old_started and (not new_started or "end" in new):
+        # Covers `task stop`, `task done` and `task delete` on a running task:
+        # all three drop `start`. `task done` on an already-stopped task has no
+        # `start` in the original either, so neither branch fires.
+        on_stop(pane, uuid)
+    elif old_started and new_started and old.get("description") != new.get("description"):
+        on_retitle(pane, uuid, new)
+
+
+def main():
+    original_line = sys.stdin.readline()
+    modified_line = sys.stdin.readline()
+
+    # Honour the contract before anything else can fail. Everything below is
+    # best-effort; a broken hook would break `task start` itself.
+    sys.stdout.write(modified_line if modified_line.endswith("\n") else modified_line + "\n")
+    sys.stdout.flush()
+
+    try:
+        handle(json.loads(original_line), json.loads(modified_line))
+    except Exception:
+        pass
+
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Fake tmux for the hook tests: records every invocation and answers the few
+# queries the hook makes from environment variables.
+
+printf '%s\n' "$*" >>"${FAKE_TMUX_LOG:-/dev/null}"
+
+# show-option ... -qv <name>
+if [ "$1" = "show-option" ]; then
+  case "${*}" in
+    *@taskwarrior_uuid*) printf '%s\n' "${FAKE_TMUX_UUID:-}" ;;
+    *@taskwarrior_saved_name*) printf '%s\n' "${FAKE_TMUX_SAVED_NAME:-}" ;;
+    *@taskwarrior_saved_auto*) printf '%s\n' "${FAKE_TMUX_SAVED_AUTO:-}" ;;
+    *automatic-rename*) printf '%s\n' "${FAKE_TMUX_AUTO:-}" ;;
+    *@taskwarrior_window_rename*) printf '%s\n' "${FAKE_TMUX_RENAME_OPT:-}" ;;
+    *) printf '\n' ;;
+  esac
+  exit 0
+fi
+
+if [ "$1" = "display-message" ]; then
+  printf '%s\n' "${FAKE_TMUX_WINDOW_NAME:-original-name}"
+  exit 0
+fi
+
+exit 0
