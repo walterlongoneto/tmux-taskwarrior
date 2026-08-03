@@ -82,7 +82,7 @@ Todas opcionais — sem configurar nada, funciona.
 |---|---|---|
 | `@taskwarrior_window_rename` | `on` | Liga/desliga o rename sem desinstalar o hook |
 | `@taskwarrior_window_prefix` | `▸ ` | Marca visual de "task em andamento" |
-| `@taskwarrior_window_max_length` | `25` | Máx. de caracteres da descrição no nome |
+| `@taskwarrior_window_max_length` | `50` | Máx. de caracteres da descrição no nome |
 | `@taskwarrior_window_ellipsis` | `…` | Marcador de truncamento |
 | `@taskwarrior_hook_warning` | `on` | Avisa uma vez se o hook não estiver instalado |
 
@@ -140,7 +140,7 @@ Taskwarrior reporta erro em todo comando `task`.
 ## Desenvolvimento
 
 ```sh
-make test    # 56 asserções, bash puro, sem dependências
+make test    # 57 asserções, bash puro, sem dependências
 make lint    # shellcheck se estiver instalado
 ```
 

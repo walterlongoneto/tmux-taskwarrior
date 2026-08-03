@@ -24,6 +24,11 @@ import sys
 
 TMUX_TIMEOUT = 5
 
+# Descriptions are sentences, not labels: 25 characters cut most of them mid-word
+# ("Exibir usuários inati…"). 50 fits a typical one whole, and costs nothing when
+# it is shorter -- the window list only takes the width the name actually uses.
+DEFAULT_MAX_LENGTH = 50
+
 
 def tmux(*args):
     """Run a tmux command. Returns stdout on success, None on any failure.
@@ -61,9 +66,9 @@ def window_name_for(description):
     prefix = global_option("@taskwarrior_window_prefix", "▸ ")
     ellipsis = global_option("@taskwarrior_window_ellipsis", "…")
     try:
-        max_length = int(global_option("@taskwarrior_window_max_length", "25"))
+        max_length = int(global_option("@taskwarrior_window_max_length", str(DEFAULT_MAX_LENGTH)))
     except ValueError:
-        max_length = 25
+        max_length = DEFAULT_MAX_LENGTH
 
     # Collapse whitespace so a multi-line description cannot break the window list.
     text = " ".join(description.split())

@@ -162,6 +162,12 @@ assert_contains 'start disables automatic-rename' "$log" 'automatic-rename off'
 assert_contains 'start saves the previous name' "$log" '@taskwarrior_saved_name original-name'
 assert_contains 'start records the owning task' "$log" '@taskwarrior_uuid aaa-111'
 
+# Pins the default budget: a 63-character description keeps 49 characters plus
+# the ellipsis. Lowering the default silently would go unnoticed otherwise.
+LONG='{"description":"Exibir usuários inativos há mais de 90 dias no relatório mensal","start":"20260731T175512Z","status":"pending","uuid":"aaa-111"}'
+log=$(hook_with_tmux "$STOPPED" "$LONG")
+assert_contains 'start truncates at the default 50 characters' "$log" '▸ Exibir usuários inativos há mais de 90 dias no re…'
+
 # A second task started in a window already owned must not overwrite the saved
 # original name -- otherwise it could never be restored.
 FAKE_ENV=(FAKE_TMUX_UUID=aaa-111)
