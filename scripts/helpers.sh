@@ -113,6 +113,83 @@ tw_parse_timew_total() {
   tw_hms_to_seconds "${line##* }"
 }
 
+# tw_iso_duration_to_seconds "PT1H2M3S" -> 3723
+#
+# `timew get dom.active.duration` answers in ISO-8601 duration syntax. Only the
+# fields timewarrior can emit for an interval are handled -- days, hours,
+# minutes, seconds. An interval has two real endpoints, so months and years,
+# whose length is not fixed, never appear.
+#
+# 'M' is minutes after the 'T' and months before it; the in_time flag is what
+# tells them apart. The 10#0 prefix covers both the octal trap and an absent
+# number ("PT S" would otherwise abort the arithmetic).
+tw_iso_duration_to_seconds() {
+  local s=$1 total=0 num='' in_time=0 i c
+  if [[ $s != P* ]]; then
+    printf '0'
+    return
+  fi
+  s=${s#P}
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    case $c in
+      [0-9]) num+=$c ;;
+      T)
+        in_time=1
+        num=''
+        ;;
+      D) total=$((total + 10#0$num * 86400)) num='' ;;
+      W) total=$((total + 10#0$num * 604800)) num='' ;;
+      H) total=$((total + 10#0$num * 3600)) num='' ;;
+      M)
+        ((in_time)) && total=$((total + 10#0$num * 60))
+        num=''
+        ;;
+      S) total=$((total + 10#0$num)) num='' ;;
+      *) num='' ;;
+    esac
+  done
+  printf '%s' "$total"
+}
+
+# tw_split_tags <raw> -- fills the TW_TAGS array.
+#
+# `timew get dom.active.tags` prints the tags space-separated, quoting only the
+# ones that need it and backslash-escaping quotes inside them:
+#
+#     projX "Exibir usuários inativos" "ele disse \"oi\""
+#
+# Splitting on whitespace would shatter a task description into one bogus tag
+# per word, and the summary filtered by those tags would match nothing.
+declare -ga TW_TAGS=()
+tw_split_tags() {
+  local s=$1 tok='' open=0 esc=0 i c
+  TW_TAGS=()
+  for ((i = 0; i < ${#s}; i++)); do
+    c=${s:i:1}
+    if ((esc)); then
+      tok+=$c
+      esc=0
+      continue
+    fi
+    case $c in
+      '\') if ((open)); then esc=1; else tok+=$c; fi ;;
+      '"') open=$((1 - open)) ;;
+      ' ' | $'\t')
+        if ((open)); then
+          tok+=$c
+        else
+          [[ -n $tok ]] && TW_TAGS+=("$tok")
+          tok=''
+        fi
+        ;;
+      *) tok+=$c ;;
+    esac
+  done
+  [[ -n $tok ]] && TW_TAGS+=("$tok")
+  return 0
+}
+
 # Read every @taskwarrior_* option in a single `tmux show-options` fork rather
 # than one fork per option -- this runs on every status-bar refresh.
 declare -gA TW_OPT=()

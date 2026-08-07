@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # TPM entry point. Runs once when tmux loads its config.
 #
-# Substitutes #{taskwarrior_day_time} inside status-left / status-right with the
+# Substitutes #{taskwarrior_time} inside status-left / status-right with the
 # #() invocation of the worker. No styling happens here: the worker owns the
 # whole rendered fragment so it can collapse to nothing when there is nothing to
 # show, instead of leaving an orphan icon and a coloured block on the bar.
@@ -15,15 +15,21 @@ get_tmux_option() {
 }
 
 update_status() {
-  local status_value
+  local status_value placeholder
   status_value="$(get_tmux_option "$1")"
   [ -z "$status_value" ] && return
-  # Global replacement, so the placeholder may appear more than once.
-  tmux set-option -gq "$1" "${status_value//$placeholder/$command}"
+  # Global replacement, so a placeholder may appear more than once.
+  for placeholder in "${placeholders[@]}"; do
+    status_value="${status_value//$placeholder/$command}"
+  done
+  tmux set-option -gq "$1" "$status_value"
 }
 
-placeholder="\#{taskwarrior_day_time}"
-command="#($CURRENT_DIR/scripts/taskwarrior_day_time.sh)"
+# The segment used to show only the day total, and was named after it.
+# #{taskwarrior_day_time} stays accepted so an existing status line keeps
+# working -- both spellings render the same fragment.
+placeholders=("\#{taskwarrior_time}" "\#{taskwarrior_day_time}")
+command="#($CURRENT_DIR/scripts/taskwarrior_time.sh)"
 
 update_status "status-left"
 update_status "status-right"

@@ -93,21 +93,97 @@ empty_output=$(TW_FAKE_SCENARIO=empty "$FAKES/timew" summary :day)
 assert_eq 'no data today parses as zero' '0' "$(tw_parse_timew_total "$empty_output")"
 assert_eq 'empty output parses as zero' '0' "$(tw_parse_timew_total '')"
 
+filtered_output=$(TW_FAKE_SCENARIO=data "$FAKES/timew" summary :day 'Exibir usuários inativos')
+assert_eq 'parses the total of a filtered summary' '12225' "$(tw_parse_timew_total "$filtered_output")"
+
+# --- tw_iso_duration_to_seconds ----------------------------------------------
+assert_eq 'iso duration full' '5025' "$(tw_iso_duration_to_seconds 'PT1H23M45S')"
+assert_eq 'iso duration minutes only' '1200' "$(tw_iso_duration_to_seconds 'PT20M')"
+assert_eq 'iso duration seconds only' '9' "$(tw_iso_duration_to_seconds 'PT9S')"
+assert_eq 'iso duration zero' '0' "$(tw_iso_duration_to_seconds 'PT0S')"
+# 08 and 09 are invalid octal here too.
+assert_eq 'iso duration octal trap' '489' "$(tw_iso_duration_to_seconds 'PT08M09S')"
+assert_eq 'iso duration with days' '93784' "$(tw_iso_duration_to_seconds 'P1DT2H3M4S')"
+# 'M' before the T is months, after it is minutes. Timewarrior never emits the
+# former, but reading it as 60 seconds would be a silent 30-day error.
+assert_eq 'iso duration ignores months' '3600' "$(tw_iso_duration_to_seconds 'P2MT1H')"
+assert_eq 'iso duration rejects garbage' '0' "$(tw_iso_duration_to_seconds 'abc')"
+assert_eq 'iso duration rejects empty' '0' "$(tw_iso_duration_to_seconds '')"
+
+# --- tw_split_tags -----------------------------------------------------------
+tw_split_tags 'projX "Exibir usuários inativos"'
+assert_eq 'split finds both tags' '2' "${#TW_TAGS[@]}"
+assert_eq 'split keeps the bare tag' 'projX' "${TW_TAGS[0]}"
+assert_eq 'split keeps a quoted tag whole' 'Exibir usuários inativos' "${TW_TAGS[1]}"
+
+tw_split_tags '"ele disse \"oi\" ok" proj2'
+assert_eq 'split unescapes inner quotes' 'ele disse "oi" ok' "${TW_TAGS[0]}"
+assert_eq 'split resumes after the escaped quotes' 'proj2' "${TW_TAGS[1]}"
+
+tw_split_tags 'solo'
+assert_eq 'split handles a single bare tag' 'solo' "${TW_TAGS[0]}"
+tw_split_tags ''
+assert_eq 'split of nothing yields nothing' '0' "${#TW_TAGS[@]}"
+
 # --- status-bar worker (integration, fake timew) -----------------------------
-WORKER="$ROOT_DIR/scripts/taskwarrior_day_time.sh"
+WORKER="$ROOT_DIR/scripts/taskwarrior_time.sh"
 
-out=$(TASKWARRIOR_TMUX_TIMEW_BIN="$FAKES/timew" TW_FAKE_SCENARIO=data "$WORKER")
-assert_contains 'worker renders the day total' "$out" '6:12'
+# The fake tmux answers `show-options -g`, so these assertions do not depend on
+# the @taskwarrior_* options the developer has set for real.
+run_worker() { # <scenario> [<@option value>...]
+  local scenario=$1 opts=''
+  shift
+  [ "$#" -gt 0 ] && opts=$(printf '%s\n' "$@")
+  env PATH="$FAKES:$PATH" FAKE_TMUX_OPTIONS="$opts" \
+    TASKWARRIOR_TMUX_TIMEW_BIN="${TW_TEST_BIN:-$FAKES/timew}" \
+    TW_FAKE_SCENARIO="$scenario" "$WORKER"
+}
 
-out=$(TASKWARRIOR_TMUX_TIMEW_BIN="$FAKES/timew" TW_FAKE_SCENARIO=empty "$WORKER")
+# Task running: today's total for *that* task (2:00 earlier + 1:23:45 now),
+# not the 6:12 the whole day adds up to.
+out=$(run_worker active)
+assert_contains 'worker renders the running task total' "$out" '3:23'
+assert_not_contains 'worker does not render the day total while a task runs' "$out" '6:12'
+assert_contains 'a running task gets the task icon' "$out" '▸ '
+assert_not_contains 'a running task does not get the day icon' "$out" '⏱ '
+
+# Only the running interval, on request.
+out=$(run_worker active '@taskwarrior_task_time_scope interval')
+assert_contains 'scope=interval renders the running interval alone' "$out" '1:23'
+assert_not_contains 'scope=interval ignores the rest of the day' "$out" '3:23'
+
+# Both icons are the user's to change.
+out=$(run_worker active '@taskwarrior_icon_task [*] ')
+assert_contains 'the task icon is configurable' "$out" '[*] 3:23'
+out=$(run_worker data '@taskwarrior_icon_time [t] ')
+assert_contains 'the day icon is configurable' "$out" '[t] 6:12'
+
+# An interval with no tags has nothing to filter by: the interval itself is the
+# only honest answer.
+out=$(run_worker active_untagged)
+assert_contains 'an untagged interval falls back to its own duration' "$out" '0:20'
+assert_contains 'an untagged interval still counts as a running task' "$out" '▸ '
+
+# Timewarrior rejecting the tag filter must not blank the segment.
+out=$(run_worker active_filter_fails)
+assert_contains 'a rejected tag filter falls back to the interval' "$out" '0:40'
+assert_contains 'a rejected tag filter keeps the task icon' "$out" '▸ '
+
+# No task running: back to the day total, under the other icon.
+out=$(run_worker data)
+assert_contains 'worker renders the day total when idle' "$out" '6:12'
+assert_contains 'the day total gets the clock icon' "$out" '⏱ '
+assert_not_contains 'the day total does not get the task icon' "$out" '▸ '
+
+out=$(run_worker empty)
 assert_contains 'worker shows 0:00 when nothing is tracked' "$out" '0:00'
 
-out=$(TASKWARRIOR_TMUX_TIMEW_BIN=/nonexistent "$WORKER")
+out=$(TW_TEST_BIN=/nonexistent run_worker data)
 rc=$?
 assert_eq 'worker exits 0 without timew' '0' "$rc"
 assert_contains 'worker degrades to 0:00 without timew' "$out" '0:00'
 
-out=$(TASKWARRIOR_TMUX_TIMEW_BIN="$FAKES/timew" TW_FAKE_SCENARIO=fail "$WORKER")
+out=$(run_worker fail)
 assert_contains 'worker survives a failing timew' "$out" '0:00'
 
 # --- hook: the pass-through contract -----------------------------------------

@@ -17,6 +17,14 @@ if [ "$1" = "show-option" ]; then
   exit 0
 fi
 
+# show-options -g: the status-bar worker reads every @taskwarrior_* option in
+# one call. Answering from $FAKE_TMUX_OPTIONS keeps the worker tests from
+# picking up whatever the developer happens to have set in their own tmux.
+if [ "$1" = "show-options" ]; then
+  [ -n "${FAKE_TMUX_OPTIONS:-}" ] && printf '%s\n' "$FAKE_TMUX_OPTIONS"
+  exit 0
+fi
+
 if [ "$1" = "display-message" ]; then
   printf '%s\n' "${FAKE_TMUX_WINDOW_NAME:-original-name}"
   exit 0

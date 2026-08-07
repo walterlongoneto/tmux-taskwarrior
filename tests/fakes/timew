@@ -2,8 +2,45 @@
 # Fake timewarrior for the test suite, driven by $TW_FAKE_SCENARIO.
 # Exists so the awkward states can be tested without polluting the real
 # timewarrior database with junk intervals.
+#
+# Two subcommands are answered: `get dom.active.*` (is a task running, and
+# which) and `summary :day [tags...]` (the totals). The scenarios below are
+# named after the state of the *active* task, since that is what drives the
+# worker's branching.
 
-case "${TW_FAKE_SCENARIO:-data}" in
+TAGS='"Exibir usuários inativos nos relatórios de usuários" proj-x'
+
+scenario=${TW_FAKE_SCENARIO:-data}
+
+# `timew get dom.active.duration` has nothing to answer when no interval is
+# open: it fails the whole command, message on stderr. That failure is the
+# signal the worker reads, so the fake has to reproduce it exactly.
+inactive() {
+  echo "DOM reference 'dom.active.duration' is not valid." >&2
+  exit 255
+}
+
+if [ "$1" = "get" ]; then
+  case "$scenario" in
+    active) printf '%s %s\n' 'PT1H23M45S' "$TAGS" ;;
+    active_untagged) printf '%s\n' 'PT20M' ;;
+    active_filter_fails) printf '%s %s\n' 'PT40M' '"yesterday"' ;;
+    fail) exit 1 ;;
+    *) inactive ;;
+  esac
+  exit 0
+fi
+
+# summary. Everything after ':day' is a tag filter.
+filtered=0
+for arg in "$@"; do
+  case "$arg" in
+    summary | :day) ;;
+    *) filtered=1 ;;
+  esac
+done
+
+case "$scenario" in
   empty)
     # timewarrior prints this to stdout and exits 0 -- the exit status is no
     # help in detecting "nothing tracked today".
@@ -15,11 +52,36 @@ case "${TW_FAKE_SCENARIO:-data}" in
   fail)
     exit 1
     ;;
+  active_filter_fails)
+    # What timewarrior does with a single-word tag it reads as a date.
+    if [ "$filtered" = 1 ]; then
+      echo "Unrecognized date range: '<date> - <date> <date>'." >&2
+      exit 255
+    fi
+    printf '\n%76s\n\n' '6:12:44'
+    ;;
   *)
     # Real `timew summary :day` layout. Note the per-interval rows also end in
     # H:MM:SS -- the grand total is simply the last one, which is exactly what
     # tw_parse_timew_total relies on.
-    cat <<'EOF'
+    if [ "$filtered" = 1 ]; then
+      # Same task earlier today (2:00:00) plus the interval still running
+      # (1:23:45): the filtered total is more than the running interval alone.
+      cat <<'EOF'
+
+Wk Date       Day ID Tags                Start      End    Time   Total
+--- ---------- --- -- ------------------ -------- -------- ------- -------
+W31 2026-07-31 Fri @3 Exibir usuários      08:00:00 10:00:00 2:00:00
+                      inativos nos
+                      relatórios de
+                      usuários
+                   @1 Exibir usuários      14:55:12        - 1:23:45 3:23:45
+
+                                                                         3:23:45
+
+EOF
+    else
+      cat <<'EOF'
 
 Wk Date       Day ID Tags                Start      End    Time   Total
 --- ---------- --- -- ------------------ -------- -------- ------- -------
@@ -33,5 +95,6 @@ W31 2026-07-31 Fri @2 Revisar PR do        09:00:00 11:00:00 2:00:00
                                                                          6:12:44
 
 EOF
+    fi
     ;;
 esac
